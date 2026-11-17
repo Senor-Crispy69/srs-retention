@@ -1,0 +1,16 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {calculateNextReview,previewIntervals} from '../.test-build/scheduler.mjs';
+import {parseDelimited,validateData} from '../.test-build/portability.mjs';
+const card={id:'a',deckId:'d',front:'Q',back:'A',interval:0,repetitions:0,easeFactor:2.5,nextReviewDate:1000000,box:1,createdAt:0};
+test('scheduler is deterministic and never mutates its input',()=>{const original=structuredClone(card);assert.deepEqual(calculateNextReview(card,3),calculateNextReview(card,3));assert.deepEqual(card,original);});
+test('Again schedules 10 minutes and resets repetitions',()=>{const next=calculateNextReview({...card,repetitions:4,interval:20,box:4},1,2000);assert.equal(next.nextReviewDate,602000);assert.equal(next.repetitions,0);assert.equal(next.box,1);assert.equal(next.interval,0);});
+test('ease factor never drops below 1.3',()=>{let next=card;for(let i=0;i<40;i++)next=calculateNextReview(next,1);assert.equal(next.easeFactor,1.3);});
+test('all successful intervals grow and map to a mastery box',()=>{for(const grade of [2,3,4]){const next=calculateNextReview({...card,interval:30,repetitions:4},grade,5000);assert.ok(next.interval>30);assert.equal(next.box,5);assert.equal(next.nextReviewDate,5000+next.interval*86400000);}});
+test('previews agree with scheduling',()=>{assert.deepEqual(previewIntervals(card),{1:'<10m',2:'1d',3:'1d',4:'4d'});});
+test('CSV handles quoted commas, escaped quotes, and multiline fields',()=>{assert.deepEqual(parseDelimited('front,back\n"why, here","say ""yes"""\n"line\nbreak",answer'),[['why, here','say "yes"'],['line\nbreak','answer']]);});
+test('TSV and BOM headers work',()=>{assert.deepEqual(parseDelimited('\uFEFFQuestion\tAnswer\r\nQ\tA'),[['Q','A']]);});
+test('malformed input rejects atomically',()=>{assert.throws(()=>parseDelimited('"unterminated'));assert.throws(()=>parseDelimited('a,b,c'));assert.throws(()=>parseDelimited(',answer'));});
+test('JSON validation preserves valid data and rejects orphan cards',()=>{const data={version:1,decks:[{id:'d',name:'Deck',description:'',createdAt:0}],cards:[card],reviews:[]};assert.deepEqual(validateData(data),data);assert.throws(()=>validateData({...data,decks:[]}));assert.throws(()=>validateData({...data,cards:[card,card]}));assert.throws(()=>validateData({...data,cards:[{...card,easeFactor:0}]}));});
+test('review history must match its card and valid previous state',()=>{const data={version:1,decks:[{id:'d',name:'Deck',description:'',createdAt:0}],cards:[card],reviews:[{id:'r',cardId:'a',deckId:'d',grade:3,reviewedAt:20,previousState:{interval:0,repetitions:0,easeFactor:2.5,nextReviewDate:0,box:1}}]};assert.equal(validateData(data).reviews.length,1);assert.throws(()=>validateData({...data,reviews:[{...data.reviews[0],grade:8}]}));});
+test('second successful Good review uses the SM-2 six-day graduation step',()=>{const first=calculateNextReview(card,3,1000);const second=calculateNextReview(first,3,2000);assert.equal(first.interval,1);assert.equal(second.interval,6);});
