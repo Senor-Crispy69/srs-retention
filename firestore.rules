@@ -1,0 +1,232 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following user-scoped data structures
+    // for Recall Studio (local-first + cloud-synced Spaced Repetition System):
+    //
+    // Collection: /users/{userId}
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - displayName: string (required, size <= 80) - user display name
+    //   - dailyGoal: int (required, 1..500) - daily card review target
+    //   - reducedMotion: bool (required) - accessibility motion preference
+    //   - updatedAt: int (required, >= 0) - epoch ms timestamp of last sync/update
+    //
+    // Collection: /users/{userId}/decks/{deckId}
+    // Document ID: {deckId} (string, size 1..128)
+    // Fields:
+    //   - id: string (required, == deckId, size 1..128, immutable)
+    //   - name: string (required, non-empty trimmed, size 1..120)
+    //   - description: string (required, size <= 500)
+    //   - createdAt: int (required, >= 0, immutable) - epoch ms creation time
+    //
+    // Collection: /users/{userId}/cards/{cardId}
+    // Document ID: {cardId} (string, size 1..128)
+    // Fields:
+    //   - id: string (required, == cardId, size 1..128, immutable)
+    //   - deckId: string (required, size 1..128)
+    //   - front: string (required, size 1..20000)
+    //   - back: string (required, size <= 20000)
+    //   - interval: int or float (required, >= 0)
+    //   - repetitions: int (required, >= 0)
+    //   - easeFactor: int or float (required, >= 1.3 && <= 10.0)
+    //   - nextReviewDate: int or float (required, >= 0)
+    //   - box: int (required, >= 1 && <= 5)
+    //   - createdAt: int (required, >= 0, immutable) - epoch ms creation time
+    //
+    // Collection: /users/{userId}/reviews/{reviewId}
+    // Document ID: {reviewId} (string, size 1..128) - append-only log (no updates)
+    // Fields:
+    //   - id: string (required, == reviewId, size 1..128)
+    //   - cardId: string (required, size 1..128)
+    //   - deckId: string (required, size 1..128)
+    //   - grade: int (required, >= 1 && <= 4)
+    //   - reviewedAt: int (required, >= 0) - epoch ms review time
+    //   - previousState: map (required, exact keys: interval, repetitions, easeFactor, nextReviewDate, box)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the user-scoped path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate exact set of required and allowed keys on a map
+    function hasExactKeys(data, fields) {
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not been modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate non-empty identifier string within safe bounds
+    function isValidId(value) {
+      return value is string && value.size() >= 1 && value.size() <= 128;
+    }
+
+    // Validate non-negative int or float (NaN comparisons evaluate to false)
+    function isNonNegativeNumber(value) {
+      return (value is int || value is float) && value >= 0;
+    }
+
+    // Validate int or float within inclusive [minVal, maxVal] bounds
+    function isNumberInRange(value, minVal, maxVal) {
+      return (value is int || value is float) && value >= minVal && value <= maxVal;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate SM-2 / Leitner scheduling fields shared by cards and review previousState
+    function isValidScheduleState(state) {
+      return isNonNegativeNumber(state.interval) &&
+             state.repetitions is int &&
+             state.repetitions >= 0 &&
+             isNumberInRange(state.easeFactor, 1.3, 10.0) &&
+             isNonNegativeNumber(state.nextReviewDate) &&
+             state.box is int &&
+             state.box >= 1 &&
+             state.box <= 5;
+    }
+
+    // Validate /users/{userId} preferences & sync metadata document
+    function isValidUserPrefs(data) {
+      let allowed = ['displayName', 'dailyGoal', 'reducedMotion', 'updatedAt'];
+      return hasExactKeys(data, allowed) &&
+             data.displayName is string &&
+             data.displayName.size() <= 80 &&
+             data.dailyGoal is int &&
+             data.dailyGoal >= 1 &&
+             data.dailyGoal <= 500 &&
+             data.reducedMotion is bool &&
+             data.updatedAt is int &&
+             data.updatedAt >= 0;
+    }
+
+    // Validate /users/{userId}/decks/{deckId} document
+    function isValidDeck(data, deckId) {
+      let allowed = ['id', 'name', 'description', 'createdAt'];
+      return hasExactKeys(data, allowed) &&
+             isValidId(data.id) &&
+             data.id == deckId &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.name.trim().size() >= 1 &&
+             data.description is string &&
+             data.description.size() <= 500 &&
+             data.createdAt is int &&
+             data.createdAt >= 0;
+    }
+
+    // Validate /users/{userId}/cards/{cardId} document
+    function isValidCard(data, cardId) {
+      let allowed = [
+        'id',
+        'deckId',
+        'front',
+        'back',
+        'interval',
+        'repetitions',
+        'easeFactor',
+        'nextReviewDate',
+        'box',
+        'createdAt'
+      ];
+      return hasExactKeys(data, allowed) &&
+             isValidId(data.id) &&
+             data.id == cardId &&
+             isValidId(data.deckId) &&
+             data.front is string &&
+             data.front.size() >= 1 &&
+             data.front.size() <= 20000 &&
+             data.back is string &&
+             data.back.size() <= 20000 &&
+             isValidScheduleState(data) &&
+             data.createdAt is int &&
+             data.createdAt >= 0;
+    }
+
+    // Validate /users/{userId}/reviews/{reviewId} document
+    function isValidReview(data, reviewId) {
+      let allowed = ['id', 'cardId', 'deckId', 'grade', 'reviewedAt', 'previousState'];
+      let stateKeys = ['interval', 'repetitions', 'easeFactor', 'nextReviewDate', 'box'];
+      return hasExactKeys(data, allowed) &&
+             isValidId(data.id) &&
+             data.id == reviewId &&
+             isValidId(data.cardId) &&
+             isValidId(data.deckId) &&
+             data.grade is int &&
+             data.grade >= 1 &&
+             data.grade <= 4 &&
+             data.reviewedAt is int &&
+             data.reviewedAt >= 0 &&
+             data.previousState is map &&
+             hasExactKeys(data.previousState, stateKeys) &&
+             isValidScheduleState(data.previousState);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Default deny all reads and writes at root
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User preferences & cloud sync metadata (strictly owner-only)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserPrefs(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserPrefs(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      // User's flashcard decks
+      match /decks/{deckId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidDeck(request.resource.data, deckId);
+        allow update: if isOwner(userId) &&
+                         isValidDeck(request.resource.data, deckId) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // User's flashcards
+      match /cards/{cardId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidCard(request.resource.data, cardId);
+        allow update: if isOwner(userId) &&
+                         isValidCard(request.resource.data, cardId) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // User's review history (append-only; delete allowed for undo/cleanup, updates disallowed)
+      match /reviews/{reviewId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidReview(request.resource.data, reviewId);
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

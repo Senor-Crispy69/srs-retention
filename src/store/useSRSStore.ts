@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { Card, Deck, Grade, ReviewLog, SRSData } from '../types/srs';
 import { calculateNextReview } from '../engine/scheduler';
 import { parseDelimited, validateData } from '../engine/portability';
-import { createSeed } from '../data/seed';
+import { createSeed, isMockCard, isMockDeck } from '../data/seed';
 
 const KEY = 'recall-studio-v1';
 const DAY_MS = 86400000;
@@ -202,15 +202,77 @@ export const srsStore = {
     writable = true;
     commit(EMPTY_DATA);
   },
+  purgeMockData() {
+    const removedDeckIds = new Set(data.decks.filter(isMockDeck).map((d) => d.id));
+    const removedCardIds = new Set(
+      data.cards.filter((c) => isMockCard(c) || removedDeckIds.has(c.deckId)).map((c) => c.id)
+    );
+    const nextDecks = data.decks.filter((d) => !removedDeckIds.has(d.id));
+    const nextCards = data.cards.filter((c) => !removedCardIds.has(c.id));
+    const nextReviews = data.reviews.filter(
+      (r) => !removedDeckIds.has(r.deckId) && !removedCardIds.has(r.cardId)
+    );
+    const decksRemoved = data.decks.length - nextDecks.length;
+    const cardsRemoved = data.cards.length - nextCards.length;
+    const reviewsRemoved = data.reviews.length - nextReviews.length;
+
+    if (decksRemoved > 0 || cardsRemoved > 0 || reviewsRemoved > 0) {
+      commit({
+        version: 1,
+        decks: nextDecks,
+        cards: nextCards,
+        reviews: nextReviews,
+      });
+    }
+    return { decksRemoved, cardsRemoved, reviewsRemoved };
+  },
+  mergeFromCloud(cloud: SRSData) {
+    const cleanLocalDecks = data.decks.filter((d) => !isMockDeck(d));
+    const cleanLocalDeckIds = new Set(cleanLocalDecks.map((d) => d.id));
+    const cleanLocalCards = data.cards.filter(
+      (c) => !isMockCard(c) && cleanLocalDeckIds.has(c.deckId)
+    );
+    const cleanLocalCardIds = new Set(cleanLocalCards.map((c) => c.id));
+    const cleanLocalReviews = data.reviews.filter(
+      (r) => cleanLocalDeckIds.has(r.deckId) && cleanLocalCardIds.has(r.cardId)
+    );
+
+    const deckMap = new Map<string, Deck>();
+    cloud.decks.filter((d) => !isMockDeck(d)).forEach((d) => deckMap.set(d.id, d));
+    cleanLocalDecks.forEach((d) => {
+      if (!deckMap.has(d.id)) deckMap.set(d.id, d);
+    });
+
+    const cardMap = new Map<string, Card>();
+    cloud.cards.filter((c) => !isMockCard(c) && deckMap.has(c.deckId)).forEach((c) => cardMap.set(c.id, c));
+    cleanLocalCards.forEach((c) => {
+      const existing = cardMap.get(c.id);
+      if (!existing || c.repetitions > existing.repetitions || c.nextReviewDate > existing.nextReviewDate) {
+        cardMap.set(c.id, c);
+      }
+    });
+
+    const reviewMap = new Map<string, ReviewLog>();
+    cloud.reviews
+      .filter((r) => deckMap.has(r.deckId) && cardMap.has(r.cardId))
+      .forEach((r) => reviewMap.set(r.id, r));
+    cleanLocalReviews.forEach((r) => {
+      if (!reviewMap.has(r.id)) reviewMap.set(r.id, r);
+    });
+
+    commit({
+      version: 1,
+      decks: Array.from(deckMap.values()),
+      cards: Array.from(cardMap.values()),
+      reviews: Array.from(reviewMap.values()).sort((a, b) => a.reviewedAt - b.reviewedAt),
+    });
+  },
   loadStarterDecks() {
     const seed = createSeed(Date.now());
-    const mapDeck = new Map(seed.decks.map((d) => [d.id, id()]));
-    const newDecks = seed.decks.map((d) => ({ ...d, id: mapDeck.get(d.id)! }));
-    const newCards = seed.cards.map((c) => ({
-      ...c,
-      id: id(),
-      deckId: mapDeck.get(c.deckId)!,
-    }));
+    const existingDeckIds = new Set(data.decks.map((d) => d.id));
+    const newDecks = seed.decks.filter((d) => !existingDeckIds.has(d.id));
+    const newCards = seed.cards.filter((c) => newDecks.some((d) => d.id === c.deckId));
+    if (!newDecks.length) return 0;
     commit({
       version: 1,
       decks: [...data.decks, ...newDecks],
@@ -261,6 +323,40 @@ export const srsStore = {
       cards: [...data.cards, ...rows.map(([front, back]) => makeCard(deck.id, front, back))],
     });
     return { count: rows.length, deck };
+  },
+  ingestGeneratedDeck(
+    payload: { deck_name: string; cards: Array<{ front: string; back: string; tags?: string[] }> },
+    targetDeckId?: string
+  ) {
+    const cleanTitle = (payload.deck_name || 'Study Deck').trim().slice(0, 120) || 'Study Deck';
+    const validCards = payload.cards.filter((c) => typeof c.front === 'string' && c.front.trim());
+    if (!validCards.length) throw new Error('No valid cards returned by AI generator.');
+
+    let activeDeck = targetDeckId ? data.decks.find((d) => d.id === targetDeckId) : undefined;
+    let nextDecks = data.decks;
+
+    if (activeDeck) {
+      if (!targetDeckId || activeDeck.name === 'Study Deck') {
+        activeDeck = { ...activeDeck, name: cleanTitle };
+        nextDecks = data.decks.map((d) => (d.id === activeDeck!.id ? activeDeck! : d));
+      }
+    } else {
+      activeDeck = {
+        id: id(),
+        name: cleanTitle,
+        description: 'Generated from study notes via Recall AI.',
+        createdAt: Date.now(),
+      };
+      nextDecks = [...data.decks, activeDeck];
+    }
+
+    const createdCards = validCards.map((c) => makeCard(activeDeck!.id, c.front, c.back ?? ''));
+    commit({
+      ...data,
+      decks: nextDecks,
+      cards: [...data.cards, ...createdCards],
+    });
+    return { deck: activeDeck, addedCount: createdCards.length };
   },
 };
 

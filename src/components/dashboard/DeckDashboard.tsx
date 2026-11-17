@@ -16,10 +16,12 @@ import {
   Upload,
 } from 'lucide-react';
 import { useSRSStore } from '../../store/useSRSStore';
+import { useCloudAuth } from '../../firebase/cloudStore';
 import type { Card, Deck } from '../../types/srs';
 import { Modal } from '../layout/Modal';
 import { CardModal } from '../editor/CardModal';
 import { CardContent } from '../stage/CardContent';
+import { AIGeneratorPanel } from './AIGeneratorPanel';
 import { LineReveal, Reveal } from '../layout/Reveal';
 
 export function DeckDashboard({
@@ -30,6 +32,7 @@ export function DeckDashboard({
   openImport: () => void;
 }) {
   const store = useSRSStore();
+  const cloud = useCloudAuth();
   const [search, setSearch] = useState('');
   const [list, setList] = useState(false);
   const [editDeck, setEditDeck] = useState<Deck | 'new' | null>(null);
@@ -83,6 +86,8 @@ export function DeckDashboard({
         </Reveal>
       </div>
 
+      <AIGeneratorPanel study={study} />
+
       {store.decks.length > 0 && (
         <Reveal variant="up" delay={90} className="library-toolbar">
           <label className="search">
@@ -131,14 +136,16 @@ export function DeckDashboard({
             <button className="secondary" onClick={openImport}>
               <Upload size={14} /> Import JSON / CSV
             </button>
-            <button
-              className="text-button"
-              onClick={() => {
-                store.loadStarterDecks();
-              }}
-            >
-              Load starter decks (16 cards) <ArrowRight size={13} />
-            </button>
+            {!cloud.user && (
+              <button
+                className="text-button"
+                onClick={() => {
+                  store.loadStarterDecks();
+                }}
+              >
+                Load starter decks (16 cards) <ArrowRight size={13} />
+              </button>
+            )}
           </div>
         </Reveal>
       ) : (
@@ -343,6 +350,7 @@ export function DeckDashboard({
 
 function DeckModal({ deck, close }: { deck?: Deck; close: () => void }) {
   const store = useSRSStore();
+  const cloud = useCloudAuth();
   const [name, setName] = useState(deck?.name ?? '');
   const [description, setDescription] = useState(deck?.description ?? '');
   const [error, setError] = useState('');

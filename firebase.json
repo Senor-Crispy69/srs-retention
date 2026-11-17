@@ -1,0 +1,37 @@
+{
+  "hosting": {
+    "site": "recall-69ff8",
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "cleanUrls": true,
+    "trailingSlash": false
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Recall Studio",
+        "supportEmail": "harrymaguire713@gmail.com",
+        "authorizedRedirectUris": [
+          "https://hackeysac-11a29.firebaseapp.com/__/auth/handler",
+          "https://hackeysac-11a29.web.app/__/auth/handler",
+          "https://recall-69ff8.web.app/__/auth/handler",
+          "http://localhost:5173"
+        ]
+      }
+    }
+  }
+}

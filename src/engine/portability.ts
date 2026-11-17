@@ -29,7 +29,11 @@ export function parseDelimited(source: string): [string, string][] {
   }
   if (quoted) throw new Error('Unclosed quotation mark in import.');
   row.push(cell); if (row.some(x => x.trim())) rows.push(row);
-  if (/^(front|question)$/i.test(rows[0]?.[0]?.trim() ?? '') && /^(back|answer)$/i.test(rows[0]?.[1]?.trim() ?? '')) rows.shift();
-  if (!rows.length || rows.some(r => r.length !== 2 || !r[0].trim())) throw new Error('Each row must have exactly two columns: front and back.');
+  const first = rows[0] ?? [];
+  const hasTwoColHeader = /^(front|question)$/i.test(first[0]?.trim() ?? '') && /^(back|answer)$/i.test(first[1]?.trim() ?? '') && first.length === 2;
+  const hasThreeColTagsHeader = /^(front|question)$/i.test(first[0]?.trim() ?? '') && /^(back|answer)$/i.test(first[1]?.trim() ?? '') && /^tags?$/i.test(first[2]?.trim() ?? '') && first.length === 3;
+  if (hasTwoColHeader || hasThreeColTagsHeader) rows.shift();
+  const expectedCols = hasThreeColTagsHeader ? 3 : 2;
+  if (!rows.length || rows.some(r => r.length !== expectedCols || !r[0].trim())) throw new Error('Each row must have exactly two columns: front and back.');
   return rows.map(r => [r[0].trim(), r[1].trim()]);
 }

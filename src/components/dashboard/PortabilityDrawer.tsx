@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Download, FileJson, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useSRSStore } from '../../store/useSRSStore';
+import { useCloudAuth } from '../../firebase/cloudStore';
 import { Modal } from '../layout/Modal';
 
 export function download(text: string, name: string, type = 'application/json') {
@@ -14,6 +15,7 @@ export function download(text: string, name: string, type = 'application/json') 
 
 export function PortabilityDrawer({ close }: { close: () => void }) {
   const store = useSRSStore();
+  const cloud = useCloudAuth();
   const [deck, setDeck] = useState(store.decks[0]?.id ?? '__new__');
   const [newDeckName, setNewDeckName] = useState('');
   const [status, setStatus] = useState('');
@@ -151,17 +153,23 @@ export function PortabilityDrawer({ close }: { close: () => void }) {
       )}
 
       <div className="row between" style={{ marginTop: 16, flexWrap: 'wrap', gap: 10 }}>
-        <button
-          type="button"
-          className="secondary"
-          onClick={() => {
-            const added = store.loadStarterDecks();
-            setStatus(`Added ${added} starter cards across 2 sample decks.`);
-            setError('');
-          }}
-        >
-          <Sparkles size={14} /> Load starter decks
-        </button>
+        {!cloud.user && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              const added = store.loadStarterDecks();
+              setStatus(
+                added
+                  ? `Added ${added} starter cards across 2 sample decks.`
+                  : 'Starter decks are already in your library.'
+              );
+              setError('');
+            }}
+          >
+            <Sparkles size={14} /> Load starter decks
+          </button>
+        )}
         {store.decks.length > 0 && (
           <button
             type="button"

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { getInsightsData, useSRSStore, type InsightsRange } from '../../store/useSRSStore';
 import { usePrefs } from '../../store/usePrefs';
+import { useCloudAuth } from '../../firebase/cloudStore';
 import type { Grade } from '../../types/srs';
 import { LineReveal, Reveal } from '../layout/Reveal';
 
@@ -59,6 +60,7 @@ export function InsightsView({
 }) {
   const store = useSRSStore();
   const prefs = usePrefs();
+  const cloud = useCloudAuth();
   const [range, setRange] = useState<InsightsRange>(30);
   const [deckId, setDeckId] = useState<string>('');
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
@@ -145,14 +147,16 @@ export function InsightsView({
             <button className="primary" onClick={goToLibrary}>
               <BookOpen size={15} /> Go to library
             </button>
-            <button
-              className="secondary"
-              onClick={() => {
-                store.loadStarterDecks();
-              }}
-            >
-              Load starter decks (16 cards)
-            </button>
+            {!cloud.user && (
+              <button
+                className="secondary"
+                onClick={() => {
+                  store.loadStarterDecks();
+                }}
+              >
+                Load starter decks (16 cards)
+              </button>
+            )}
           </div>
         </Reveal>
       ) : (

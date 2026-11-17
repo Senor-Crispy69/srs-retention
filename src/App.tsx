@@ -6,10 +6,13 @@ import {
   BookOpen,
   ChartNoAxesCombined,
   Check,
+  Cloud,
+  CloudUpload,
   Command,
   Download,
   Flame,
   Layers,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Target,
@@ -17,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useSRSStore, getTelemetry } from './store/useSRSStore';
 import { getInitials, usePrefs } from './store/usePrefs';
+import { useCloudAuth } from './firebase/cloudStore';
 import { DeckDashboard } from './components/dashboard/DeckDashboard';
 import { TelemetryPanel } from './components/telemetry/TelemetryPanel';
 import { InsightsView } from './components/telemetry/InsightsView';
@@ -25,6 +29,7 @@ import { ReviewStage, type SessionResult } from './components/stage/ReviewStage'
 import { Modal } from './components/layout/Modal';
 import { LoadingCurtain } from './components/layout/LoadingCurtain';
 import { PreferencesModal } from './components/layout/PreferencesModal';
+import { CloudSyncModal, GoogleMark } from './components/cloud/CloudSyncModal';
 import { LineReveal, Reveal } from './components/layout/Reveal';
 import { useScrollChoreography } from './utils/useScrollChoreography';
 import { isTyping } from './utils/parser';
@@ -48,6 +53,7 @@ function useSystemReducedMotion(): boolean {
 export default function App() {
   const store = useSRSStore();
   const prefs = usePrefs();
+  const cloud = useCloudAuth();
   const stats = getTelemetry(store);
   const systemReduced = useSystemReducedMotion();
   const effectiveReduced = systemReduced || prefs.reducedMotion;
@@ -59,6 +65,8 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [help, setHelp] = useState(false);
   const [showPrefs, setShowPrefs] = useState(false);
+  const [showCloud, setShowCloud] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState('');
   const [now, setNow] = useState(Date.now());
 
   const appRef = useRef<HTMLDivElement>(null);
@@ -93,7 +101,7 @@ export default function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (isTyping(e.target) || queue || result || importing || help || showPrefs) return;
+      if (isTyping(e.target) || queue || result || importing || help || showPrefs || showCloud) return;
       if (e.key === '?') {
         e.preventDefault();
         setHelp(true);
@@ -108,10 +116,41 @@ export default function App() {
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [queue, result, importing, help, showPrefs, view]);
+  }, [queue, result, importing, help, showPrefs, showCloud, view]);
+
+  useEffect(() => {
+    if (!cloud.user) return;
+    if (cloud.mockPurgedCount > 0) {
+      setCloudNotice('Signed in with Google — all mock data has been deleted.');
+      const t = setTimeout(() => setCloudNotice(''), 5000);
+      return () => clearTimeout(t);
+    }
+  }, [cloud.user, cloud.mockPurgedCount]);
+
+  const handleCloudStoreClick = async () => {
+    if (!cloud.user) {
+      setShowCloud(true);
+      return;
+    }
+    try {
+      await cloud.saveToCloud();
+      setCloudNotice('Saved your library to Cloud Firestore.');
+      setTimeout(() => setCloudNotice(''), 3500);
+    } catch {
+      setShowCloud(true);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    try {
+      await cloud.signInWithGoogle();
+    } catch {
+      setShowCloud(true);
+    }
+  };
 
   const focus = !!queue || !!result;
-  const initials = getInitials(prefs.displayName);
+  const initials = getInitials(prefs.displayName || cloud.user?.displayName || '');
 
   return (
     <div
@@ -157,17 +196,68 @@ export default function App() {
         </Reveal>
         <Reveal variant="down" delay={150} className="header-end">
           <span className="local-indicator">
-            <i /> LOCAL FIRST
+            <i /> {cloud.user ? 'CLOUD READY' : 'LOCAL FIRST'}
           </span>
           <button
             type="button"
-            className="avatar"
-            aria-label="Workspace preferences"
-            title="Workspace preferences & daily goal"
-            onClick={() => setShowPrefs(true)}
+            className={`cloud-store-btn ${cloud.syncStatus} ${cloud.dirty ? 'is-dirty' : ''}`}
+            disabled={cloud.syncStatus === 'syncing'}
+            onClick={() => void handleCloudStoreClick()}
+            title={
+              cloud.user
+                ? 'Store your decks, cards, and reviews to Cloud Firestore'
+                : 'Sign in with Google to enable Cloud Store'
+            }
           >
-            {initials || <User size={13} />}
+            {cloud.syncStatus === 'syncing' ? (
+              <RefreshCw size={13} className="spin" />
+            ) : cloud.syncStatus === 'synced' && !cloud.dirty && cloud.user ? (
+              <Check size={13} />
+            ) : cloud.user ? (
+              <CloudUpload size={13} />
+            ) : (
+              <Cloud size={13} />
+            )}
+            <span>
+              {cloud.syncStatus === 'syncing'
+                ? 'Storing…'
+                : cloud.user
+                  ? cloud.dirty
+                    ? 'Store to Cloud'
+                    : 'Cloud Stored'
+                  : 'Cloud Store'}
+            </span>
           </button>
+          {cloud.user ? (
+            <button
+              type="button"
+              className="avatar"
+              aria-label="Google account & Cloud Store"
+              title={`${cloud.user.displayName ?? cloud.user.email} — Cloud Store & Preferences`}
+              onClick={() => setShowCloud(true)}
+            >
+              {cloud.user.photoURL ? (
+                <img
+                  src={cloud.user.photoURL}
+                  alt=""
+                  className="avatar-photo"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                initials || <User size={13} />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="google-btn"
+              disabled={cloud.signingIn}
+              onClick={() => void handleGoogleSignIn()}
+            >
+              <GoogleMark />
+              <span>{cloud.signingIn ? 'Signing in…' : 'Sign in'}</span>
+            </button>
+          )}
         </Reveal>
       </header>
 
@@ -408,7 +498,19 @@ export default function App() {
         </main>
       )}
 
+      {cloudNotice && (
+        <div className="cloud-banner" role="status">
+          <Check size={13} /> {cloudNotice}
+        </div>
+      )}
+
       {importing && <PortabilityDrawer close={() => setImporting(false)} />}
+      {showCloud && (
+        <CloudSyncModal
+          close={() => setShowCloud(false)}
+          openPrefs={() => setShowPrefs(true)}
+        />
+      )}
       {showPrefs && <PreferencesModal close={() => setShowPrefs(false)} />}
       {help && (
         <Modal title="Stay in the flow." close={() => setHelp(false)}>

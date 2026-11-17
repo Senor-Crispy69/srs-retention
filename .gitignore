@@ -3,3 +3,9 @@ dist/
 .test-build/
 *.tsbuildinfo
 .DS_Store
+.env
+.env.*
+!.env.example
+*service-account*.json
+*-credentials.json
+firebase-debug.log*
